@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">StrideCoach</string>
+    <string name="tagline_16_plus">16+ Athletic Training • AI Coach • Mile Tracker</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="nav_home">Train</string>
+    <string name="nav_run">Miles</string>
+    <string name="nav_coach">AI Coach</string>
+    <string name="nav_pass">Pro Pass</string>
+    <string name="membership_price_label">$5.99 / month</string>
+</resources>

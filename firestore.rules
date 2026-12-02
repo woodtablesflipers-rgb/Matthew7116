@@ -1,0 +1,192 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default-deny all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // --- Validation Helpers ---
+    function isValidAthleteProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.ageConfirmed16Plus is bool && data.ageConfirmed16Plus == true &&
+             data.fitnessGoal in ['RUNNING_ENDURANCE', 'STRENGTH_POWER', 'HIIT_MOBILITY', 'HYBRID_ATHLETE'] &&
+             data.experienceLevel in ['BEGINNER', 'INTERMEDIATE', 'ADVANCED'] &&
+             data.weeklyMileGoal is number && data.weeklyMileGoal >= 1 && data.weeklyMileGoal <= 150 &&
+             data.membershipStatus in ['FREE', 'PRO_ACTIVE', 'PRO_CANCELLED'] &&
+             data.membershipPlanPriceUsd is number && (data.membershipPlanPriceUsd == 0 || data.membershipPlanPriceUsd == 5.99) &&
+             ((data.membershipStatus == 'PRO_ACTIVE' && data.membershipPlanPriceUsd == 5.99) ||
+              (data.membershipStatus != 'PRO_ACTIVE' && data.membershipPlanPriceUsd == 0)) &&
+             data.membershipPassCode is string && data.membershipPassCode.size() >= 6 && data.membershipPassCode.size() <= 24 &&
+             (!('membershipUpdatedAt' in data) || (data.membershipUpdatedAt is timestamp && data.membershipUpdatedAt <= request.time)) &&
+             data.aiPlansUsedToday is int && data.aiPlansUsedToday >= 0 && data.aiPlansUsedToday <= 1000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWorkoutLog(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.category in ['STRENGTH', 'HIIT', 'CORE_MOBILITY', 'RUNNING_PREP', 'AI_CUSTOM'] &&
+             data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 300 &&
+             data.caloriesBurned is int && data.caloriesBurned >= 0 && data.caloriesBurned <= 5000 &&
+             data.completedExercises is int && data.completedExercises >= 0 && data.completedExercises <= 50 &&
+             data.totalExercises is int && data.totalExercises >= 1 && data.totalExercises <= 50 &&
+             data.completedExercises <= data.totalExercises &&
+             (!('exerciseSummary' in data) || (data.exerciseSummary is string && data.exerciseSummary.size() <= 1000)) &&
+             data.aiGenerated is bool &&
+             data.status in ['IN_PROGRESS', 'COMPLETED'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRunSession(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.distanceMiles is number && data.distanceMiles >= 0.01 && data.distanceMiles <= 200.0 &&
+             data.durationSeconds is int && data.durationSeconds >= 1 && data.durationSeconds <= 86400 &&
+             data.avgPaceSecPerMile is int && data.avgPaceSecPerMile >= 120 && data.avgPaceSecPerMile <= 3600 &&
+             data.caloriesBurned is int && data.caloriesBurned >= 0 && data.caloriesBurned <= 10000 &&
+             data.trackingSource in ['GPS', 'MANUAL'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             (!('aiFeedback' in data) || (data.aiFeedback is string && data.aiFeedback.size() <= 2500)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'ageConfirmed16Plus', 'fitnessGoal',
+                         'experienceLevel', 'weeklyMileGoal', 'membershipStatus',
+                         'membershipPlanPriceUsd', 'membershipPassCode', 'aiPlansUsedToday',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'ageConfirmed16Plus', 'fitnessGoal',
+                         'experienceLevel', 'weeklyMileGoal', 'membershipStatus',
+                         'membershipPlanPriceUsd', 'membershipPassCode', 'membershipUpdatedAt',
+                         'aiPlansUsedToday', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAthleteProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidAthleteProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().ageConfirmed16Plus == existing().ageConfirmed16Plus && (
+                         // Action 1: Update fitness preferences & goals
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'fitnessGoal', 'experienceLevel', 'weeklyMileGoal', 'updatedAt'
+                         ]) ||
+                         // Action 2: Manage $5.99/mo membership pass
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'membershipStatus', 'membershipPlanPriceUsd', 'membershipPassCode', 'membershipUpdatedAt', 'updatedAt'
+                         ]) ||
+                         // Action 3: Increment AI Coach plan usage counter
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'aiPlansUsedToday', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /workouts/{workoutId} {
+        allow get: if isOwner(userId) && isValidId(workoutId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(workoutId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'category', 'durationMinutes', 'caloriesBurned',
+                           'completedExercises', 'totalExercises', 'aiGenerated', 'status',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'category', 'durationMinutes', 'caloriesBurned',
+                           'completedExercises', 'totalExercises', 'exerciseSummary',
+                           'aiGenerated', 'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidWorkoutLog(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(workoutId) &&
+                         isValidWorkoutLog(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         existing().status != 'COMPLETED' && (
+                           // Action: Progress or complete workout
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'completedExercises', 'caloriesBurned', 'durationMinutes', 'exerciseSummary', 'status', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(workoutId);
+      }
+
+      match /runs/{runId} {
+        allow get: if isOwner(userId) && isValidId(runId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(runId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'distanceMiles', 'durationSeconds',
+                           'avgPaceSecPerMile', 'caloriesBurned', 'trackingSource',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'distanceMiles', 'durationSeconds',
+                           'avgPaceSecPerMile', 'caloriesBurned', 'trackingSource',
+                           'notes', 'aiFeedback', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidRunSession(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(runId) &&
+                         isValidRunSession(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt && (
+                           // Action 1: Edit run title or notes
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'notes', 'updatedAt'
+                           ]) ||
+                           // Action 2: Attach AI Coach feedback to run
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'aiFeedback', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(runId);
+      }
+    }
+  }
+}
